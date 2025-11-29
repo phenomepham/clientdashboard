@@ -1,0 +1,393 @@
+import { useState, useMemo, useEffect } from "react";
+import { useAuth } from "@/contexts/AuthContext";
+import { useClients, Client } from "@/hooks/useClients";
+import { supabase } from "@/integrations/supabase/client";
+import { FilterBar } from "@/components/FilterBar";
+import { ClientCard } from "@/components/ClientCard";
+import { ClientListItem } from "@/components/ClientListItem";
+import { AddActivityModal } from "@/components/AddActivityModal";
+import { AddClientModal } from "@/components/AddClientModal";
+import { useToast } from "@/hooks/use-toast";
+import { Button } from "@/components/ui/button";
+import { Users, LayoutGrid, List, LogOut, Shield } from "lucide-react";
+import { ClientStatus } from "@/types/client";
+import { useNavigate } from "react-router-dom";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+
+const Index = () => {
+  const { user, signOut } = useAuth();
+  const { clients, loading, refetch } = useClients();
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<ClientStatus | "All">("All");
+  const [navigatorFilter, setNavigatorFilter] = useState<string>("my-clients");
+  const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
+  const [activityModalOpen, setActivityModalOpen] = useState(false);
+  const [addClientModalOpen, setAddClientModalOpen] = useState(false);
+  const [viewMode, setViewMode] = useState<"card" | "list">("card");
+  const [isAdmin, setIsAdmin] = useState(false);
+  const { toast } = useToast();
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    checkAdminStatus();
+  }, [user]);
+
+  const checkAdminStatus = async () => {
+    if (!user) return;
+    
+    const { data: roles } = await supabase
+      .from("user_roles")
+      .select("role")
+      .eq("user_id", user.id)
+      .eq("role", "admin")
+      .single();
+
+    setIsAdmin(!!roles);
+  };
+
+  // Get unique navigators for filter
+  const navigators = useMemo(() => {
+    const unique = new Map();
+    clients.forEach((client) => {
+      if (client.navigator) {
+        unique.set(client.navigator_id, client.navigator);
+      }
+    });
+    return Array.from(unique.entries()).map(([id, nav]) => ({ id, ...nav }));
+  }, [clients]);
+
+  // Filter clients
+  const filteredClients = useMemo(() => {
+    let filtered = clients;
+
+    // Filter by navigator
+    if (navigatorFilter === "my-clients") {
+      filtered = filtered.filter((c) => c.navigator_id === user?.id);
+    } else if (navigatorFilter && navigatorFilter !== "all") {
+      filtered = filtered.filter((c) => c.navigator_id === navigatorFilter);
+    }
+
+    // Filter by search
+    if (searchQuery) {
+      filtered = filtered.filter((client) =>
+        client.name.toLowerCase().includes(searchQuery.toLowerCase())
+      );
+    }
+
+    // Filter by status
+    if (statusFilter !== "All") {
+      filtered = filtered.filter((client) => client.status === statusFilter);
+    }
+
+    return filtered;
+  }, [clients, searchQuery, statusFilter, navigatorFilter, user]);
+
+  const handleAddActivity = (clientId: string) => {
+    setSelectedClientId(clientId);
+    setActivityModalOpen(true);
+  };
+
+  const handleActivityAdd = async (activity: {
+    type: string;
+    beginDate: string;
+    endDate?: string;
+    status: string;
+    notes: string;
+    cost?: number;
+    msgOrCredential?: string;
+  }) => {
+    if (!selectedClientId) return;
+
+    try {
+      const { error } = await supabase.from("activities").insert({
+        client_id: selectedClientId,
+        type: activity.type,
+        begin_date: activity.beginDate,
+        end_date: activity.endDate,
+        status: activity.status,
+        notes: activity.notes,
+        cost: activity.cost,
+        msg_or_credential: activity.msgOrCredential,
+      });
+
+      if (error) throw error;
+
+      // Update last contact
+      await supabase
+        .from("clients")
+        .update({ last_contact: new Date().toISOString().split("T")[0] })
+        .eq("id", selectedClientId);
+
+      toast({
+        title: "Activity Added",
+        description: "The activity has been successfully added.",
+      });
+
+      refetch();
+    } catch (error: any) {
+      toast({
+        title: "Error",
+        description: error.message,
+        variant: "destructive",
+      });
+    }
+  };
+
+  const handleExport = () => {
+    const dataStr = JSON.stringify(filteredClients, null, 2);
+    const dataBlob = new Blob([dataStr], { type: "application/json" });
+    const url = URL.createObjectURL(dataBlob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `clients-export-${new Date().toISOString().split("T")[0]}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+
+    toast({
+      title: "Data Exported",
+      description: "Your client data has been exported successfully.",
+    });
+  };
+
+  const handleImport = () => {
+    toast({
+      title: "Import Not Available",
+      description: "Please contact your administrator to import data.",
+    });
+  };
+
+  const handleAddClient = async (clientData: {
+    name: string;
+    sid?: string;
+    careerGoal?: string;
+    email?: string;
+    phone?: string;
+    status: ClientStatus;
+    barriers: string[];
+    notes?: string;
+    startDate: string;
+  }) => {
+    if (!user) return;
+
+    try {
+      const { error } = await supabase.from("clients").insert({
+        navigator_id: user.id,
+        name: clientData.name,
+        sid: clientData.sid,
+        career_goal: clientData.careerGoal,
+        email: clientData.email,
+        phone: clientData.phone,
+        start_date: clientData.startDate,
+        last_contact: clientData.startDate,
+        status: clientData.status,
+        barriers: clientData.barriers,
+        notes: clientData.notes,
+        progress: 0,
+      });
+
+      if (error) throw error;
+
+      toast({
+        title: "Client Added",
+        description: `${clientData.name} has been added successfully.`,
+      });
+
+      refetch();
+    } catch (error: any) {
+      toast({
+        title: "Error",
+        description: error.message,
+        variant: "destructive",
+      });
+    }
+  };
+
+  const handlePrint = () => {
+    window.print();
+  };
+
+  const selectedClient = clients.find((c) => c.id === selectedClientId);
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center min-h-screen bg-background">
+        <div className="text-center">
+          <div className="w-12 h-12 border-4 border-primary border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
+          <p className="text-muted-foreground">Loading clients...</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-background">
+      <header className="bg-card border-b border-border sticky top-0 z-10 shadow-sm print:hidden">
+        <div className="container mx-auto px-4 py-6">
+          <div className="flex items-center justify-between mb-6">
+            <div className="flex items-center gap-3">
+              <div className="w-12 h-12 rounded-xl bg-primary flex items-center justify-center">
+                <Users className="w-6 h-6 text-primary-foreground" />
+              </div>
+              <div>
+                <h1 className="text-3xl font-bold text-foreground">
+                  Workforce Career Navigator
+                </h1>
+                <p className="text-sm text-muted-foreground">
+                  Welcome, {user?.user_metadata?.full_name || user?.email}
+                </p>
+              </div>
+            </div>
+            <div className="flex gap-2">
+              {isAdmin && (
+                <Button variant="outline" size="sm" onClick={() => navigate("/admin")}>
+                  <Shield className="w-4 h-4 mr-2" />
+                  Manager Panel
+                </Button>
+              )}
+              <Button variant="ghost" size="sm" onClick={signOut}>
+                <LogOut className="w-4 h-4 mr-2" />
+                Sign Out
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-4">
+            <FilterBar
+              searchQuery={searchQuery}
+              onSearchChange={setSearchQuery}
+              statusFilter={statusFilter}
+              onStatusFilterChange={setStatusFilter}
+              onExport={handleExport}
+              onImport={handleImport}
+              onAddClient={() => setAddClientModalOpen(true)}
+              onPrint={handlePrint}
+            />
+
+            <div className="flex items-center gap-2">
+              <label className="text-sm text-muted-foreground">View:</label>
+              <Select value={navigatorFilter} onValueChange={setNavigatorFilter}>
+                <SelectTrigger className="w-[200px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="my-clients">My Clients</SelectItem>
+                  <SelectItem value="all">All Clients</SelectItem>
+                  {navigators.map((nav) => (
+                    <SelectItem key={nav.id} value={nav.id}>
+                      {nav.full_name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main className="container mx-auto px-4 py-8">
+        <div className="hidden print:block mb-6">
+          <h2 className="text-2xl font-bold text-foreground mb-2">Client List Report</h2>
+          <p className="text-sm text-muted-foreground">
+            Generated: {new Date().toLocaleDateString()} • Total Clients: {filteredClients.length}
+          </p>
+        </div>
+
+        <div className="mb-6 flex items-center justify-between print:hidden">
+          <div>
+            <h2 className="text-xl font-semibold text-foreground">
+              {filteredClients.length} {filteredClients.length === 1 ? "Client" : "Clients"}
+            </h2>
+            <p className="text-sm text-muted-foreground">
+              {navigatorFilter === "my-clients"
+                ? "Your clients"
+                : navigatorFilter === "all"
+                ? "All clients"
+                : navigators.find((n) => n.id === navigatorFilter)?.full_name}
+            </p>
+          </div>
+
+          <div className="flex gap-1 bg-muted p-1 rounded-lg">
+            <Button
+              variant={viewMode === "card" ? "secondary" : "ghost"}
+              size="sm"
+              onClick={() => setViewMode("card")}
+              className="gap-2"
+            >
+              <LayoutGrid className="w-4 h-4" />
+              Cards
+            </Button>
+            <Button
+              variant={viewMode === "list" ? "secondary" : "ghost"}
+              size="sm"
+              onClick={() => setViewMode("list")}
+              className="gap-2"
+            >
+              <List className="w-4 h-4" />
+              List
+            </Button>
+          </div>
+        </div>
+
+        {filteredClients.length === 0 ? (
+          <div className="text-center py-16">
+            <div className="w-16 h-16 rounded-full bg-muted mx-auto mb-4 flex items-center justify-center">
+              <Users className="w-8 h-8 text-muted-foreground" />
+            </div>
+            <h3 className="text-lg font-medium text-foreground mb-2">No clients found</h3>
+            <p className="text-muted-foreground">
+              {searchQuery || statusFilter !== "All"
+                ? "Try adjusting your filters"
+                : "Get started by adding your first client"}
+            </p>
+          </div>
+        ) : viewMode === "card" ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {filteredClients.map((client) => (
+              <ClientCard
+                key={client.id}
+                client={client as any}
+                onAddActivity={handleAddActivity}
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {filteredClients.map((client) => (
+              <ClientListItem
+                key={client.id}
+                client={client as any}
+                onAddActivity={handleAddActivity}
+              />
+            ))}
+          </div>
+        )}
+      </main>
+
+      {selectedClient && (
+        <AddActivityModal
+          open={activityModalOpen}
+          onClose={() => {
+            setActivityModalOpen(false);
+            setSelectedClientId(null);
+          }}
+          onAdd={handleActivityAdd}
+          clientName={selectedClient.name}
+        />
+      )}
+
+      <AddClientModal
+        open={addClientModalOpen}
+        onClose={() => setAddClientModalOpen(false)}
+        onAdd={handleAddClient}
+      />
+    </div>
+  );
+};
+
+export default Index;
